@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any, Awaitable, Callable
 
 from .config import parse_jobs
+from .config_jobs import configured_name
 from .control_parse import CONFIG_FIELDS, CONTROL_COMMANDS, help_text, is_chat_id, is_default_alias, looks_like_cron
 from .control_targets import (
     ControlContext,
@@ -12,7 +13,6 @@ from .control_targets import (
     ensure_tasks_list,
     render_task_list,
     resolve_target,
-    same_chat,
     set_enabled,
     set_field,
     target_job_name,
@@ -51,8 +51,15 @@ class ControlService:
         if not isinstance(groups, list):
             raise ValueError("config groups must be a list")
 
+        for index, group in enumerate(groups, 1):
+            group["name"] = configured_name(group, "group", index)
+            for task_index, task in enumerate(group.get("tasks") or [], 1):
+                task["name"] = configured_name(task, "task", task_index)
+
         if cmd == "/list":
-            return render_task_list(groups, ctx.chat_id)
+            if args and args != ["all"]:
+                return "用法：/list [all]"
+            return render_task_list(groups, ctx, show_all=bool(args))
         if cmd == "/add":
             return await self._add(config, groups, args, ctx)
         if cmd == "/del":
@@ -66,7 +73,11 @@ class ControlService:
         return "未知命令。"
 
     async def _add(self, config: dict[str, Any], groups: list[dict[str, Any]], args: list[str], ctx: ControlContext) -> str:
-        full_mode = len(args) >= 4 and is_chat_id(args[1])
+        full_mode = (
+            len(args) >= 4
+            and is_chat_id(args[1])
+            and (is_default_alias(args[2]) or looks_like_cron(args[2]))
+        )
         task_mode = (
             len(args) >= 3
             and not full_mode
@@ -102,9 +113,11 @@ class ControlService:
             message = " ".join(args[2:])
             if not message:
                 return "用法：/add <task> <cron|-> <message...>；message 不能为空"
-            group = ensure_task_group(groups, ctx.chat_id, ctx.chat_name)
+            group = ensure_task_group(groups, ctx)
             tasks = ensure_tasks_list(group)
             task = build_task(unique_task_name(task_name, tasks), cron_raw, message)
+            if "flow" in group:
+                task.update(type="message", flow=None)
             parsed_job = parse_jobs(self._jobs_config(config, [task_group_for_validation(group, task)]))[0]
             cron_trigger(parsed_job.cron, str(config.get("timezone") or "Asia/Shanghai"))
             tasks.append(task)
@@ -142,9 +155,10 @@ class ControlService:
         return f"已添加：{job['name']}\nchat_id={chat_id}\ncron={parsed_job.cron}\nmessage={message}"
 
     async def _delete(self, config: dict[str, Any], groups: list[dict[str, Any]], args: list[str], ctx: ControlContext) -> str:
-        if len(args) > 1:
-            return "用法：/del [name]"
-        target = resolve_target(groups, ctx.chat_id, args[0] if args else None)
+        confirmed = len(args) == 2 and args[1] == "--confirm"
+        if len(args) > 1 and not confirmed:
+            return "用法：/del [name] [--confirm]"
+        target = resolve_target(groups, ctx, args[0] if args else None)
         if target.is_task:
             group = groups[target.group_index]
             tasks = ensure_tasks_list(group)
@@ -154,6 +168,9 @@ class ControlService:
                 groups.pop(target.group_index)
             await self._persist(config)
             return f"已删除：{group.get('name')}/{removed.get('name')}"
+        group = groups[target.group_index]
+        if group.get("tasks") and not confirmed:
+            return f'将删除整个任务组及 {len(group["tasks"])} 个子任务。确认请发送 /del "{group["name"]}" --confirm'
         removed = groups.pop(target.group_index)
         await self._persist(config)
         return f"已删除：{removed.get('name')}"
@@ -161,7 +178,10 @@ class ControlService:
     async def _toggle(self, config: dict[str, Any], groups: list[dict[str, Any]], args: list[str], ctx: ControlContext, *, enabled: bool) -> str:
         if len(args) > 1:
             return "用法：/enable [name]" if enabled else "用法：/disable [name]"
-        target = resolve_target(groups, ctx.chat_id, args[0] if args else None)
+        target = resolve_target(groups, ctx, args[0] if args else None)
+        group = groups[target.group_index]
+        if enabled and target.is_task and not group.get("enabled", True):
+            return f"任务组已禁用，请先启用任务组：{group.get('name')}"
         label = set_enabled(groups, target, enabled)
         await self._persist(config)
         return f"已{'启用' if enabled else '禁用'}：{label}"
@@ -170,13 +190,13 @@ class ControlService:
         if len(args) < 2:
             return "用法：/set [name] cron <expr|-> | message <text> | chat_id <id>"
         if args[0] in CONFIG_FIELDS:
-            target = resolve_target(groups, ctx.chat_id, None)
+            target = resolve_target(groups, ctx, None)
             field = args[0]
             value = " ".join(args[1:])
         else:
             if len(args) < 3:
                 return "用法：/set <name> cron <expr|-> | message <text> | chat_id <id>"
-            target = resolve_target(groups, ctx.chat_id, args[0])
+            target = resolve_target(groups, ctx, args[0])
             field = args[1]
             value = " ".join(args[2:])
 
@@ -187,10 +207,12 @@ class ControlService:
     async def _test(self, config: dict[str, Any], groups: list[dict[str, Any]], args: list[str], ctx: ControlContext) -> str:
         if len(args) > 1:
             return "用法：/test [name]"
-        target = resolve_target(groups, ctx.chat_id, args[0] if args else None)
+        target = resolve_target(groups, ctx, args[0] if args else None)
+        if not target.is_task and isinstance(groups[target.group_index].get("tasks"), list):
+            raise ValueError("不能直接测试任务组，请指定子任务。")
         target_name = target_job_name(groups, target)
         jobs = parse_jobs(self._jobs_config(config, groups))
-        qualified_target_name = self._qualified_job_name(target_name)
+        qualified_target_name = f"{self.account_name}/{target_name}"
         job = next((j for j in jobs if j.name == qualified_target_name), None)
         if not job:
             raise ValueError(f"任务不存在：{target_name}")
@@ -198,8 +220,14 @@ class ControlService:
         return f"已测试发送：{job.name}"
 
     async def _persist(self, config: dict[str, Any]) -> None:
+        previous = self._load_config()
         self._save_config(config)
-        await self._reload_scheduler()
+        try:
+            await self._reload_scheduler()
+        except Exception:
+            self._save_config(previous)
+            await self._reload_scheduler()
+            raise
 
     def _jobs_config(self, config: dict[str, Any], groups: list[dict[str, Any]]) -> dict[str, Any]:
         wrapped = {
@@ -216,8 +244,3 @@ class ControlService:
         }
         wrapped["accounts"] = [{"name": self.account_name, "groups": groups}]
         return wrapped
-
-    def _qualified_job_name(self, local_name: str) -> str:
-        if local_name.startswith(f"{self.account_name}/"):
-            return local_name
-        return f"{self.account_name}/{local_name}"

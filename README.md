@@ -317,15 +317,17 @@ accounts:
 开启 `CONTROL_BOT_ENABLED=true` 后，登录账号自己发出的 outgoing 命令会被处理。多账号模式下，每个账号只修改自己的 `groups`。
 
 - `/id`：显示当前 chat/user id
-- `/list`：列出任务；群内优先显示本群任务
+- `/list`：只列出当前会话的任务。用 `/list all` 查看当前账号的全部任务
 - `/add <message...>`：当前群添加单任务，默认每天 00:10 并错峰
 - `/add <cron|-> <message...>`：当前群添加单任务并指定 cron，cron 用 `_` 代替空格
 - `/add <task> <cron|-> <message...>`：当前群添加子任务
 - `/add <name> <chat_id> <cron|-> <message...>`：完整模式
-- `/del [name]`
+- `/del [name]` 删除单项。删除含子任务的整组需明确指定组名并加 `--confirm`，例如 `/del "My Bot" --confirm`
 - `/enable [name]` / `/disable [name]`
 - `/set [name] cron <expr|-> | message <text> | chat_id <id>`
 - `/test [name]`
+
+按名称管理任务时只匹配当前会话的数字 ID 或用户名（忽略大小写和开头的 @）。含空格的名称用英文双引号包裹，例如 `/test "My Bot/每日 签到"`。多个任务匹配时请指定名称。若父组已禁用，请先启用父组。
 
 注意：不要对含真实确认/消费步骤的 flow 直接 `/test`，除非你明确接受该副作用。
 

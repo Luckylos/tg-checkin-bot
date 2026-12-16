@@ -150,11 +150,15 @@ class AccountRuntime:
             event.out,
         )
         try:
-            chat_name = await self.current_chat_name(event)
+            entity = await event.get_chat()
             reply = await self.control.run(
                 cmd,
                 args,
-                ControlContext(chat_id=event.chat_id, sender_id=event.sender_id, chat_name=chat_name),
+                ControlContext(
+                    chat_id=event.chat_id, sender_id=event.sender_id,
+                    chat_name=self.current_chat_name(entity, event.chat_id),
+                    username=getattr(entity, "username", None),
+                ),
             )
         except Exception as exc:
             self.logger.exception("control command failed account=%s text=%s", self.account.name, text)
@@ -162,13 +166,13 @@ class AccountRuntime:
         if reply:
             await self.reply_control(event, reply)
 
-    async def current_chat_name(self, event: events.NewMessage.Event) -> str:
-        entity = await event.get_chat()
+    @staticmethod
+    def current_chat_name(entity: Any, chat_id: int) -> str:
         for attr in ("title", "first_name", "username"):
             value = getattr(entity, attr, None)
             if value:
                 return str(value)
-        return f"chat_{event.chat_id}"
+        return f"chat_{chat_id}"
 
     async def reply_control(self, event: events.NewMessage.Event, text: str) -> None:
         await self.client.send_message(event.chat_id, text, reply_to=event.id)

@@ -33,7 +33,7 @@
 
 4. **控制命令表面不变**
    - `/help /id /list /add /del /enable /disable /set /test`
-   - 已有 group/task 名称解析语义不变
+   - 命令名称解析保持现有格式；管理命令按当前会话范围匹配数字 chat_id 或用户名，不回退到其他会话中的同名任务。`/list all` 可查看当前账号全部任务。
 
 5. **容器内验证路径不变**
    - `python /app/app.py validate /config/config.yml`

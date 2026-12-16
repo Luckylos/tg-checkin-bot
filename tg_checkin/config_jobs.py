@@ -24,6 +24,10 @@ INHERITED_TASK_FIELDS = {
 }
 
 
+def configured_name(item: dict[str, Any], kind: str, index: int) -> str:
+    return str(item.get("name") or f"{kind}-{index}")
+
+
 def parse_jobs(config: dict[str, Any]) -> list[JobConfig]:
     defaults = _parse_defaults(config)
     accounts = _account_items(config)
@@ -87,7 +91,7 @@ def _parse_group_jobs(
 ) -> list[JobConfig]:
     if not isinstance(item, dict):
         raise ValueError(f"{account_name}.groups[{idx}] must be a mapping")
-    group_name = str(item.get("name") or f"group-{idx}")
+    group_name = configured_name(item, "group", idx)
     chat_value = item.get("chat_id", item.get("chat"))
     if chat_value is None:
         raise ValueError(f"{account_name}/{group_name}: missing chat_id")
@@ -122,7 +126,7 @@ def _parse_group_jobs(
     for task_idx, task in enumerate(tasks, start=1):
         if not isinstance(task, dict):
             raise ValueError(f"{account_name}/{group_name}.tasks[{task_idx}] must be a mapping")
-        task_name = str(task.get("name") or f"task-{task_idx}")
+        task_name = configured_name(task, "task", task_idx)
         source = _merge_task_defaults(item, task)
         if "message" not in source and "flow" not in source:
             raise ValueError(f"{account_name}/{group_name}/{task_name}: missing message or flow")

@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from .config_jobs import INHERITED_TASK_FIELDS
 from .control_parse import CONFIG_FIELDS, DEFAULT_ALIASES, GROUP_TASK_FIELDS, TASK_FIELDS, display_cron, is_default_alias
 from .models import DEFAULT_CRON, normalize_chat_id
 from .scheduler import cron_trigger
@@ -13,6 +14,7 @@ class ControlContext:
     chat_id: int
     sender_id: int | None
     chat_name: str
+    username: str | None = None
 
 
 @dataclass(frozen=True)
@@ -25,9 +27,14 @@ class ResolvedTarget:
         return self.task_index is not None
 
 
-def same_chat(item: dict[str, Any], chat_id: int) -> bool:
+def same_chat(item: dict[str, Any], ctx: ControlContext) -> bool:
     chat_value = item.get("chat_id", item.get("chat"))
-    return chat_value is not None and normalize_chat_id(chat_value) == chat_id
+    if chat_value is None:
+        return False
+    value = normalize_chat_id(chat_value)
+    if isinstance(value, int):
+        return value == ctx.chat_id
+    return bool(ctx.username) and value.casefold() == ctx.username.lstrip("@").casefold()
 
 
 def unique_name(name: str, groups: list[dict[str, Any]]) -> str:
@@ -67,20 +74,22 @@ def ensure_tasks_list(group: dict[str, Any]) -> list[dict[str, Any]]:
     return tasks
 
 
-def ensure_task_group(groups: list[dict[str, Any]], chat_id: int, chat_name: str) -> dict[str, Any]:
-    matches = [item for item in groups if same_chat(item, chat_id)]
+def ensure_task_group(groups: list[dict[str, Any]], ctx: ControlContext) -> dict[str, Any]:
+    matches = [item for item in groups if same_chat(item, ctx)]
+    if len(matches) > 1:
+        raise ValueError("当前会话有多个任务组，无法确定追加位置，请用完整模式添加独立任务。")
     if matches:
         group = matches[0]
         if "tasks" not in group:
-            task = build_task("default", str(group.pop("cron", "")), str(group.pop("message")))
-            task["run_on_start"] = bool(group.pop("run_on_start", False))
+            task = {key: group.pop(key) for key in list(group) if key in INHERITED_TASK_FIELDS}
+            task["name"] = "default"
             group["tasks"] = [task]
         ensure_tasks_list(group)
         return group
     group = {
-        "name": unique_name(chat_name, groups),
+        "name": unique_name(ctx.chat_name, groups),
         "enabled": True,
-        "chat_id": normalize_chat_id(chat_id),
+        "chat_id": ctx.chat_id,
         "parse_bot_command": True,
         "tasks": [],
     }
@@ -99,16 +108,17 @@ def task_group_for_validation(group: dict[str, Any], task: dict[str, Any]) -> di
     return validation_group
 
 
-def resolve_target(groups: list[dict[str, Any]], chat_id: int, optional_name: str | None) -> ResolvedTarget:
+def resolve_target(groups: list[dict[str, Any]], ctx: ControlContext, optional_name: str | None) -> ResolvedTarget:
     if optional_name:
         name = str(optional_name)
         scoped_matches: list[ResolvedTarget] = []
-        global_matches: list[ResolvedTarget] = []
         for group_index, group in enumerate(groups):
+            if not same_chat(group, ctx):
+                continue
             group_name = str(group.get("name"))
             if group_name == name:
                 target = ResolvedTarget(group_index)
-                (scoped_matches if same_chat(group, chat_id) else global_matches).append(target)
+                scoped_matches.append(target)
             tasks = group.get("tasks")
             if isinstance(tasks, list):
                 for task_index, task in enumerate(tasks):
@@ -117,8 +127,8 @@ def resolve_target(groups: list[dict[str, Any]], chat_id: int, optional_name: st
                     task_name = str(task.get("name"))
                     if name in {task_name, f"{group_name}/{task_name}"}:
                         target = ResolvedTarget(group_index, task_index)
-                        (scoped_matches if same_chat(group, chat_id) else global_matches).append(target)
-        matches = scoped_matches or global_matches
+                        scoped_matches.append(target)
+        matches = scoped_matches
         if len(matches) == 1:
             return matches[0]
         if len(matches) > 1:
@@ -128,7 +138,7 @@ def resolve_target(groups: list[dict[str, Any]], chat_id: int, optional_name: st
 
     matches: list[ResolvedTarget] = []
     for group_index, group in enumerate(groups):
-        if not same_chat(group, chat_id):
+        if not same_chat(group, ctx):
             continue
         tasks = group.get("tasks")
         if isinstance(tasks, list):
@@ -138,7 +148,7 @@ def resolve_target(groups: list[dict[str, Any]], chat_id: int, optional_name: st
         else:
             matches.append(ResolvedTarget(group_index))
     if not matches:
-        raise ValueError(f"当前群未配置任务：chat_id={chat_id}")
+        raise ValueError(f"当前群未配置任务：chat_id={ctx.chat_id}")
     if len(matches) > 1:
         names = ", ".join(target_job_name(groups, target) for target in matches)
         raise ValueError(f"当前群匹配到多个任务，请指定 name：{names}")
@@ -196,12 +206,13 @@ def set_field(groups: list[dict[str, Any]], target: ResolvedTarget, field: str, 
     return target_job_name(groups, target)
 
 
-def render_task_list(groups: list[dict[str, Any]], chat_id: int) -> str:
+def render_task_list(groups: list[dict[str, Any]], ctx: ControlContext, *, show_all: bool = False) -> str:
     if not groups:
         return "暂无任务。"
-    scoped = [item for item in groups if same_chat(item, chat_id)]
-    show_groups = scoped or groups
-    header = "本群任务：" if scoped else "任务列表："
+    show_groups = groups if show_all else [item for item in groups if same_chat(item, ctx)]
+    if not show_groups:
+        return "当前会话暂无任务。"
+    header = "全部任务：" if show_all else "当前会话任务："
     lines = []
     for item in show_groups:
         state = "启用" if item.get("enabled", True) else "禁用"
